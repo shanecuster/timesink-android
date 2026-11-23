@@ -81,6 +81,8 @@ fun BarRow(
             text = formatDuration(secs).padStart(TIME_COLUMN_CHARS),
             color = colors.muted,
             modifier = Modifier.width(TIME_COLUMN_WIDTH_DP.dp),
+            // A value that is too long for the column must not wrap and be cut off.
+            singleLine = true,
         )
     }
 }
@@ -97,11 +99,16 @@ private const val CHAR_WIDTH_DP = 8
 /** Extra space after the name column, so the bar does not touch the text. */
 private const val NAME_GAP_DP = 6
 
-/** How many characters wide the time column is (`10h 05m` is the longest). */
-private const val TIME_COLUMN_CHARS = 7
+/**
+ * How many characters wide the time column is. `9999h 59m` (nine characters) is
+ * the longest it needs: a year of heavy use is a few thousand hours, and the
+ * old seven characters (`10h 05m`) wrapped as soon as the hours reached three
+ * digits (`156h 47m`).
+ */
+private const val TIME_COLUMN_CHARS = 9
 
-/** Width of the time column, with a small gap on its left. */
-private const val TIME_COLUMN_WIDTH_DP = 62
+/** Width of the time column: its characters, plus a small gap on its left. */
+private const val TIME_COLUMN_WIDTH_DP = TIME_COLUMN_CHARS * CHAR_WIDTH_DP + 6
 
 /**
  * Cuts [text] to at most [chars] characters, ending it with `…` when something
