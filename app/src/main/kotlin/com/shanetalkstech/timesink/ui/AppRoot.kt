@@ -173,10 +173,11 @@ fun AppRoot(refreshKey: Int) {
                 )
                 val zone = DeviceZone()
                 val now = System.currentTimeMillis() / 1000L
-                // Demo data: debug builds only, and only into an empty database.
-                // Demo data only while real tracking is off, so it never mixes with real use.
+                // Made-up phone use for screenshots: debug builds only, and only into an
+                // empty database. Only while real tracking is off, so it never mixes with
+                // real use.
                 if (debuggable && !settings.enabled && db.isEmpty()) {
-                    db.fillDemoData(now, DEMO_DAYS, DEMO_SEED, zone)
+                    db.fillScreenshotData(now, DEMO_DAYS, DEMO_SEED, zone)
                 }
                 // The banner always shows the real today.
                 val realToday = db.daySummary(0L, loadedDevice, now, zone)

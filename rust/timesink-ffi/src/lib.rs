@@ -43,6 +43,8 @@
 // exactly once, at the crate root, before the other exports are used.
 uniffi::setup_scaffolding!();
 
+mod screenshot;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
@@ -916,6 +918,58 @@ impl Database {
         Ok((data.intervals.len() + data.listening.len() + data.sites.len()) as u32)
     }
 
+    /// Fills an empty database with made-up *phone* use for store screenshots: email,
+    /// messages, a browser, video and music across `days` days, plus websites with
+    /// names and categories so every panel has something to show. Like
+    /// `fill_demo_data` it refuses a database that already has data, and the Kotlin
+    /// side only calls it in debug builds. Returns how many rows it added.
+    pub fn fill_screenshot_data(
+        &self,
+        now: i64,
+        days: i64,
+        seed: u64,
+        zones: Arc<dyn ZoneOffsets>,
+    ) -> Result<u32, FfiError> {
+        let rows = {
+            let db = self.lock()?;
+            // Never pile made-up rows on top of real ones.
+            if db.earliest_start()?.is_some() {
+                return Err(FfiError::Failed {
+                    detail: "the database already has data; screenshot data was not added"
+                        .to_string(),
+                });
+            }
+            let data = screenshot::generate(now, days, seed, zones.offset_at(now));
+            // Each app stretch is opened and then closed at its end time, which is
+            // how the real recorder writes them.
+            for a in &data.apps {
+                let id = db.insert_open(
+                    a.start,
+                    &WindowSnapshot {
+                        app_class: a.package.to_string(),
+                        title: String::new(),
+                        workspace: "1".to_string(),
+                    },
+                )?;
+                db.finish(id, a.end)?;
+            }
+            for w in &data.sites {
+                db.insert_domain_stretch(w.site, w.start, w.end)?;
+            }
+            (data.apps.len() + data.sites.len()) as u32
+        };
+        // Name and categorise the websites so the Sites panels are coloured (the
+        // database lock above is released first; `set_site` takes it again).
+        for (site, display, category) in screenshot::SITE_NAMES {
+            self.set_site(
+                vec![(*site).to_string()],
+                (*display).to_string(),
+                (*category).to_string(),
+            )?;
+        }
+        Ok(rows)
+    }
+
     /// Everything the Today screen needs for the day `offset` days from today
     /// (0 = today, -1 = yesterday, ...), as of `now`.
     pub fn day_summary(
@@ -1771,6 +1825,37 @@ mod tests {
         assert_eq!(day.apps[0].secs, 120);
         assert_eq!(day.apps[0].category, "Other");
         let _ = std::fs::remove_file(conf);
+    }
+
+    /// Screenshot data fills an empty database with phone apps and named sites, and
+    /// refuses a database that already has data.
+    #[test]
+    fn screenshot_data_fills_phone_apps_and_sites() {
+        let db = memory_database();
+        let rows = db.fill_screenshot_data(NOW, 14, 7, Arc::new(Utc)).unwrap();
+        assert!(rows > 100);
+        let day = db.day_summary(0, None, NOW, Arc::new(Utc)).unwrap();
+        // Phone apps show by their friendly names, and no desktop programs appear.
+        let names: Vec<&str> = day.apps.iter().map(|a| a.name.as_str()).collect();
+        assert!(!names.is_empty());
+        assert!(
+            names
+                .iter()
+                .all(|n| !matches!(*n, "wezterm" | "zen" | "obsidian")),
+            "{names:?}"
+        );
+        // Websites are named and have a category of their own (not "Other").
+        let range = db
+            .period_summary(Period::Week, 0, None, None, NOW, Arc::new(Utc))
+            .unwrap();
+        assert!(!range.sites.is_empty());
+        assert!(
+            range.sites.iter().all(|s| s.category != "Other"),
+            "{:?}",
+            range.sites.len()
+        );
+        // A second fill is refused.
+        assert!(db.fill_screenshot_data(NOW, 14, 7, Arc::new(Utc)).is_err());
     }
 
     /// Editing a site saves it to the phone's own list, colours it from the shared
