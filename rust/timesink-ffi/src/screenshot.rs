@@ -22,11 +22,22 @@ pub struct SiteStretch {
     pub site: &'static str,
 }
 
+/// One stretch of media playing in the background (music or a podcast).
+pub struct ListenStretch {
+    pub start: i64,
+    pub end: i64,
+    pub player: &'static str,
+}
+
 /// Everything the generator makes.
 pub struct ScreenshotData {
     pub apps: Vec<AppStretch>,
     pub sites: Vec<SiteStretch>,
+    pub listening: Vec<ListenStretch>,
 }
+
+/// The media players in the made-up data, with a weight (bigger = played more).
+const PLAYERS: &[(&str, u32)] = &[("Spotify", 4), ("Podcasts", 2)];
 
 /// The browser in the made-up data. Website time only counts while a configured
 /// browser has focus, and the default configuration knows "firefox" (and "zen"), so
@@ -132,8 +143,12 @@ fn app_weights(hour: i64) -> &'static [(&'static str, u32)] {
 pub fn generate(now: i64, days: i64, seed: u64, offset: i64) -> ScreenshotData {
     // Never start the generator at zero, or it would only ever return zero.
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    // Listening has a random stream of its own, so adding it does not change the
+    // app and website days (screenshots taken earlier still match).
+    let mut listen_rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
     let mut apps = Vec::new();
     let mut sites = Vec::new();
+    let mut listening = Vec::new();
     // Midnight, local time, of the day `now` falls on.
     let today = (now + offset).div_euclid(86_400) * 86_400 - offset;
 
@@ -181,8 +196,34 @@ pub fn generate(now: i64, days: i64, seed: u64, offset: i64) -> ScreenshotData {
             };
             t = end + gap * 60;
         }
+
+        // Music or a podcast plays in the background two to four times a day, one
+        // player at a time, between about 07:00 and 22:00 and never in the future.
+        let listen_end = midnight + 22 * 3600;
+        let mut l = midnight + 7 * 3600 + listen_rng.between(10, 60) * 60;
+        for _ in 0..listen_rng.between(2, 4) {
+            if l >= listen_end || l >= now {
+                break;
+            }
+            let player = listen_rng.weighted(PLAYERS);
+            let end = (l + listen_rng.between(15, 60) * 60)
+                .min(now)
+                .min(listen_end);
+            if end > l {
+                listening.push(ListenStretch {
+                    start: l,
+                    end,
+                    player,
+                });
+            }
+            l = end + listen_rng.between(30, 150) * 60;
+        }
     }
-    ScreenshotData { apps, sites }
+    ScreenshotData {
+        apps,
+        sites,
+        listening,
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +247,23 @@ mod tests {
         );
         let c = generate(NOW, 14, 4, 0);
         assert!(a.apps.len() != c.apps.len() || a.apps[0].start != c.apps[0].start);
+    }
+
+    /// Listening is made every day, is never in the future, and one player plays at
+    /// a time (the stretches do not overlap), and the app and website days are the
+    /// same as they were before listening was added to the generator.
+    #[test]
+    fn listening_is_sensible() {
+        let data = generate(NOW, 14, 7, 0);
+        assert!(data.listening.len() >= 14 * 2 - 2);
+        assert!(
+            data.listening.iter().all(|l| l.end > l.start
+                && l.end <= NOW
+                && PLAYERS.iter().any(|p| p.0 == l.player))
+        );
+        let mut sorted: Vec<_> = data.listening.iter().map(|s| (s.start, s.end)).collect();
+        sorted.sort();
+        assert!(sorted.windows(2).all(|w| w[0].1 <= w[1].0));
     }
 
     /// Nothing is in the future, every stretch has a length, and app stretches

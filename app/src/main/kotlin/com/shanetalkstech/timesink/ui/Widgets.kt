@@ -32,6 +32,9 @@ const val NO_LIGATURES: String = "liga 0, calt 0"
  * @param size the font size.
  * @param centered when true the text is centred within the width it is given
  *   (use together with a modifier that fills the width).
+ * @param singleLine when true the text never wraps onto a second line. Use it
+ *   for fixed-width columns (such as times), so an unexpectedly long value
+ *   stays on one line instead of being cut off below.
  */
 @Composable
 fun MonoText(
@@ -41,6 +44,7 @@ fun MonoText(
     bold: Boolean = false,
     size: TextUnit = 13.sp,
     centered: Boolean = false,
+    singleLine: Boolean = false,
 ) {
     BasicText(
         text = text,
@@ -53,6 +57,9 @@ fun MonoText(
             fontFeatureSettings = NO_LIGATURES,
         ),
         modifier = modifier,
+        // One line only when asked: no wrapping, and no second line to be cut off.
+        softWrap = !singleLine,
+        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
     )
 }
 

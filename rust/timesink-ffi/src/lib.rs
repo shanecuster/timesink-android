@@ -956,7 +956,12 @@ impl Database {
             for w in &data.sites {
                 db.insert_domain_stretch(w.site, w.start, w.end)?;
             }
-            (data.apps.len() + data.sites.len()) as u32
+            // Background music and podcasts fill the Listening panel.
+            for l in &data.listening {
+                let id = db.insert_listen_open(l.start, l.player)?;
+                db.finish_listen(id, l.end)?;
+            }
+            (data.apps.len() + data.sites.len() + data.listening.len()) as u32
         };
         // Name and categorise the websites so the Sites panels are coloured (the
         // database lock above is released first; `set_site` takes it again).
@@ -1849,6 +1854,9 @@ mod tests {
             .period_summary(Period::Week, 0, None, None, NOW, Arc::new(Utc))
             .unwrap();
         assert!(!range.sites.is_empty());
+        // Music and podcasts fill the Listening panel too.
+        assert!(range.listening_secs > 0);
+        assert!(!range.listening.is_empty());
         assert!(
             range.sites.iter().all(|s| s.category != "Other"),
             "{:?}",
