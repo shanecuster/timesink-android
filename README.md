@@ -52,6 +52,17 @@ kept on the phone only.
 The full policy is `PRIVACY.md`; the app links to it from settings, and the Play
 Store listing uses the same page.
 
+## Screenshots for the store
+
+Debug builds fill an empty database with made-up *phone* use (email, messages, a
+browser, video, music, and websites with categories), so no real app names or
+sites appear in screenshots. Run the debug build in an emulator with the master
+switch off. To start again, use "delete all local data (debug)" in settings. The
+data comes from `rust/timesink-ffi/src/screenshot.rs` and is the same every time.
+For a foldable, create a Pixel Fold virtual device and fold or unfold it in the
+emulator's Extended controls (Virtual sensors, Device Pose), then use the camera
+button on the emulator toolbar.
+
 ## Releasing to Google Play
 
 The files in `play/` hold the listing text and the working Data safety answers.
