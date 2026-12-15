@@ -933,7 +933,7 @@ dependencies = [
 [[package]]
 name = "timesink-core"
 version = "0.1.0"
-source = "git+https://github.com/shanecuster/timesink?rev=1709a33b6201a1c00c94c7a7a6dd4d04e136e258#1709a33b6201a1c00c94c7a7a6dd4d04e136e258"
+source = "git+https://github.com/shanecuster/timesink?rev=94184e02ebb187635711fcca35ab65c0c62ad7f0#94184e02ebb187635711fcca35ab65c0c62ad7f0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -954,7 +954,7 @@ dependencies = [
 [[package]]
 name = "timesink-sync"
 version = "0.1.0"
-source = "git+https://github.com/shanecuster/timesink?rev=1709a33b6201a1c00c94c7a7a6dd4d04e136e258#1709a33b6201a1c00c94c7a7a6dd4d04e136e258"
+source = "git+https://github.com/shanecuster/timesink?rev=94184e02ebb187635711fcca35ab65c0c62ad7f0#94184e02ebb187635711fcca35ab65c0c62ad7f0"
 dependencies = [
  "anyhow",
  "base64",

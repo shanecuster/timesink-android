@@ -31,14 +31,15 @@ resolver = "3"
 # app. To move to a newer core, change this hash on purpose, then rebuild and
 # test, and commit that change by itself.
 #
-# This commit shares app and site names and categories between computers
-# (the `conf:<device>` sync documents), on top of the core split.
-timesink-core = { git = "https://github.com/shanecuster/timesink", rev = "1709a33b6201a1c00c94c7a7a6dd4d04e136e258" }
+# This commit adds shared notes about devices (test flags and removals, the
+# `devs:<device>` sync documents) on top of sharing app and site names and
+# categories between computers (the `conf:<device>` documents).
+timesink-core = { git = "https://github.com/shanecuster/timesink", rev = "94184e02ebb187635711fcca35ab65c0c62ad7f0" }
 
 # CouchDB sync, from the same repository and the same pinned commit as the core
 # (the terminal app uses this exact code, so both sides always speak the same
 # protocol).
-timesink-sync = { git = "https://github.com/shanecuster/timesink", rev = "1709a33b6201a1c00c94c7a7a6dd4d04e136e258" }
+timesink-sync = { git = "https://github.com/shanecuster/timesink", rev = "94184e02ebb187635711fcca35ab65c0c62ad7f0" }
 
 # `anyhow` is the catch-all error type timesink-core returns from its functions.
 # This crate needs to name that type to convert it into the error Kotlin sees.
