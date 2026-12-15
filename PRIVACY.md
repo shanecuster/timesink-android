@@ -38,7 +38,7 @@ same private storage.
 
 Sync is optional and off by default. If you enter the address of your own CouchDB
 server and turn sync on, the app sends your per-day usage totals (app names, durations,
-the device name, and your name and category lists) to that server and downloads the
+the device name, your name and category lists, and your notes about devices such as "this is a test device" or "this device was removed") to that server and downloads the
 other devices' totals from it. You choose the server and you control it. The data goes
 only to that address and never to the developer or any other party. Whether the
 connection is encrypted depends on the address you give: use `https://` if the data

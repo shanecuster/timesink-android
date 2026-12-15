@@ -18,6 +18,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanetalkstech.timesink.BatteryOptions
+import uniffi.timesink_ffi.DeviceEntry
+import uniffi.timesink_ffi.DeviceState
 import uniffi.timesink_ffi.SyncStatus
 
 /** The widest a settings text box is, so a web address has room on a phone. */
@@ -69,6 +71,13 @@ data class SyncDraft(
  *   (opens Android's settings).
  * @param onPrivacy called when "privacy policy" is tapped (opens the policy page).
  * @param onRecordNow called when "record now" is tapped.
+ * @param devices every device for the Devices panel: those in the list first, removed ones last.
+ * @param onToggleShown called with a device's name when its row is tapped (show or hide it here).
+ * @param onSetTest called with a device's name and whether it is now a test device.
+ * @param onRemoveKeep called to remove a device but keep its history in the totals.
+ * @param onRemoveDelete called, after two confirmations, to delete a device and all its data.
+ * @param onRestore called to bring a removed device back into the list.
+ * @param onViewOnly called to look at one device alone (closes the settings).
  * @param debug true in debug builds, which add a button to delete all local data.
  * @param onWipe called after the delete button is tapped twice (debug builds only).
  * @param onBack called when "back" is tapped.
@@ -94,6 +103,13 @@ fun SettingsScreen(
     onAllowUsage: () -> Unit,
     onPrivacy: () -> Unit,
     onRecordNow: () -> Unit,
+    devices: List<DeviceEntry>,
+    onToggleShown: (String) -> Unit,
+    onSetTest: (String, Boolean) -> Unit,
+    onRemoveKeep: (String) -> Unit,
+    onRemoveDelete: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onViewOnly: (String) -> Unit,
     debug: Boolean,
     onWipe: () -> Unit,
     onBack: () -> Unit,
@@ -106,6 +122,10 @@ fun SettingsScreen(
     var showUsageWhy by remember { mutableStateOf(false) }
     // The delete button needs two taps; this remembers the first.
     var confirmWipe by remember { mutableStateOf(false) }
+    // The device being removed (`null` = none) and how far its questions have got:
+    // false = "keep or delete?", true = "really delete?" (delete asks twice).
+    var removing by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         TuiPanel(title = " This phone ", modifier = Modifier.fillMaxWidth()) {
@@ -231,6 +251,105 @@ fun SettingsScreen(
             }
             if (usageMessage != null) {
                 MonoText(text = usageMessage, color = colors.ok, size = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        TuiPanel(title = " Devices ", modifier = Modifier.fillMaxWidth()) {
+            MonoText(
+                text = "Tap a device to show or hide it on this phone. A test device (an " +
+                    "emulator, a phone you only try things on) starts switched off. " +
+                    "Test flags and removals are shared with your other devices at the next sync.",
+                color = colors.muted,
+                size = 11.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            var shownRemovedHeader = false
+            for (entry in devices) {
+                val removed = entry.state == DeviceState.REMOVED
+                // A heading before the first removed device.
+                if (removed && !shownRemovedHeader) {
+                    shownRemovedHeader = true
+                    Spacer(Modifier.height(6.dp))
+                    MonoText(text = "removed (history still counts)", color = colors.muted, size = 12.sp)
+                }
+                if (removed) {
+                    MonoText(text = "    " + entry.name, color = colors.muted, size = 14.sp)
+                } else {
+                    // The whole row is the show/hide switch, like the other toggles here.
+                    ToggleRow(
+                        label = entry.name +
+                            (if (entry.thisPhone) "  (this phone)" else "") +
+                            (if (entry.test) "  test" else ""),
+                        checked = entry.state == DeviceState.SHOWN,
+                        onChange = { onToggleShown(entry.name) },
+                    )
+                }
+                // The actions for this device, or the question being asked about removing it.
+                if (removing == entry.name) {
+                    if (!confirmDelete) {
+                        MonoText(text = "Remove ${entry.name}?", color = colors.accent, bold = true, size = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ActionButton(
+                                label = "keep history",
+                                onClick = {
+                                    removing = null
+                                    onRemoveKeep(entry.name)
+                                },
+                            )
+                            ActionButton(label = "delete data", onClick = { confirmDelete = true })
+                            ActionButton(label = "cancel", onClick = { removing = null })
+                        }
+                    } else {
+                        // The second, final question: delete cannot be undone.
+                        MonoText(
+                            text = "Delete ALL data of ${entry.name}, here and on the server? " +
+                                "This cannot be undone. Back up first (timesink backup on a computer).",
+                            color = colors.danger,
+                            size = 12.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ActionButton(
+                                label = "yes, delete",
+                                onClick = {
+                                    removing = null
+                                    confirmDelete = false
+                                    onRemoveDelete(entry.name)
+                                },
+                            )
+                            ActionButton(
+                                label = "cancel",
+                                onClick = {
+                                    removing = null
+                                    confirmDelete = false
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (removed) {
+                            ActionButton(label = "restore", onClick = { onRestore(entry.name) })
+                            ActionButton(label = "view only", onClick = { onViewOnly(entry.name) })
+                        } else {
+                            ActionButton(
+                                label = if (entry.test) "not a test device" else "test device",
+                                onClick = { onSetTest(entry.name, !entry.test) },
+                            )
+                            ActionButton(label = "view only", onClick = { onViewOnly(entry.name) })
+                            // This phone cannot remove itself: remove it from another device.
+                            if (!entry.thisPhone) {
+                                ActionButton(
+                                    label = "remove",
+                                    onClick = {
+                                        removing = entry.name
+                                        confirmDelete = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(8.dp))

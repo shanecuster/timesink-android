@@ -36,6 +36,7 @@ import com.shanetalkstech.timesink.BatteryOptions
 import com.shanetalkstech.timesink.DeviceZone
 import com.shanetalkstech.timesink.PullSyncAction
 import com.shanetalkstech.timesink.UsageImporter
+import com.shanetalkstech.timesink.choiceAfterTap
 import com.shanetalkstech.timesink.pullSyncAction
 import com.shanetalkstech.timesink.pullSyncNote
 import java.io.File
@@ -46,6 +47,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.timesink_ffi.CustomSpan
 import uniffi.timesink_ffi.Database
+import uniffi.timesink_ffi.DeviceChoice
+import uniffi.timesink_ffi.DeviceEntry
+import uniffi.timesink_ffi.DeviceState
 import uniffi.timesink_ffi.DaySummary
 import uniffi.timesink_ffi.PeriodSummary
 import uniffi.timesink_ffi.SyncServer
@@ -115,6 +119,11 @@ fun AppRoot(refreshKey: Int) {
     // (`null` = all devices together).
     var devices by remember { mutableStateOf<List<String>>(emptyList()) }
     var device by remember { mutableStateOf<String?>(null) }
+    // Every device with where it stands (shown, switched off, removed), for the Devices
+    // panel in Settings. The chips above use `devices`, which holds only the shown ones.
+    var deviceEntries by remember { mutableStateOf<List<DeviceEntry>>(emptyList()) }
+    // True once a sync learned that another device removed THIS phone from the list.
+    var removedHere by remember { mutableStateOf(false) }
 
     // The app editor: the app being edited (`null` = closed), the categories to
     // offer, the message about the last save, and a counter bumped after a save
@@ -185,6 +194,11 @@ fun AppRoot(refreshKey: Int) {
                 )
                 val zone = DeviceZone()
                 val now = System.currentTimeMillis() / 1000L
+                // This phone's own show/hide choices go in first, so every number read
+                // below already leaves out the devices that are switched off.
+                val entries = db.setDeviceChoices(
+                    settings.deviceChoices.map { (name, show) -> DeviceChoice(name, show) },
+                )
                 // Made-up phone use for screenshots: debug builds only, and only into an
                 // empty database. Only while real tracking is off, so it never mixes with
                 // real use.
@@ -204,13 +218,15 @@ fun AppRoot(refreshKey: Int) {
                 } else {
                     db.periodSummary(loadedFor.toBridge(), loadedOffset, loadedCustom, loadedDevice, now, zone)
                 }
-                Loaded(db, realToday, day, range, db.devices(), db.syncStatus())
+                Loaded(db, realToday, day, range, db.devices(), entries, db.syncStatus())
             }
             database = data.db
             devices = data.devices
+            deviceEntries = data.entries
             syncStatus = data.syncStatus
-            // A device that disappeared goes back to the combined view.
-            if (loadedDevice != null && loadedDevice !in data.devices) device = null
+            // A device that disappeared (or was deleted) goes back to the combined view. A
+            // removed device that was kept can still be looked at on its own.
+            if (loadedDevice != null && data.entries.none { it.name == loadedDevice }) device = null
             summary = data.today
             shownDay = data.day
             shownRange = data.range
@@ -262,7 +278,11 @@ fun AppRoot(refreshKey: Int) {
                             (if (outcome.listsUploaded) "sent yours" else "yours unchanged") +
                             ", received ${outcome.listsDownloaded} list(s)."
                     else "") +
+                    (if (outcome.removedHere != null)
+                        "\nThis phone was removed from the device list on another device, so it no longer sends data."
+                    else "") +
                     outcome.warnings.joinToString("") { "\n$it" }
+                removedHere = outcome.removedHere != null
             } catch (e: Exception) {
                 syncFailed = true
                 syncMessage = e.explain()
@@ -271,7 +291,11 @@ fun AppRoot(refreshKey: Int) {
             // A sync that a pull started or joined says how it went in one line.
             if (pullSyncing) {
                 pullSyncing = false
-                pullNote = if (syncFailed) "Sync failed: ${syncMessage ?: "unknown error"}" else "Synced."
+                pullNote = when {
+                    syncFailed -> "Sync failed: ${syncMessage ?: "unknown error"}"
+                    removedHere -> "Synced, but this phone was removed from the device list, so it sends nothing."
+                    else -> "Synced."
+                }
             }
             // Reload so new data from other devices shows up.
             edits += 1
@@ -423,6 +447,98 @@ fun AppRoot(refreshKey: Int) {
                         )
                     },
                     onRecordNow = { scope.launch { importUsage() } },
+                    devices = deviceEntries,
+                    onToggleShown = { name ->
+                        // Flip what is on screen now: a shown device is hidden, anything else shown.
+                        val shownNow = deviceEntries.any { it.name == name && it.state == DeviceState.SHOWN }
+                        settings.setDeviceChoice(name, choiceAfterTap(shownNow))
+                        edits += 1
+                    },
+                    onSetTest = { name, test ->
+                        val db = database
+                        if (db != null) scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    db.markTestDevice(name, test, System.currentTimeMillis() / 1000L)
+                                }
+                                // Changing the flag puts the device back on the default (a test
+                                // device is off, any other on), so an older choice does not
+                                // hide the change.
+                                settings.setDeviceChoice(name, null)
+                                syncMessage = if (test) {
+                                    "$name is a test device now (shared at the next sync)."
+                                } else {
+                                    "$name is no longer a test device (shared at the next sync)."
+                                }
+                                syncFailed = false
+                            } catch (e: Exception) {
+                                syncMessage = e.explain()
+                                syncFailed = true
+                            }
+                            edits += 1
+                        }
+                    },
+                    onRemoveKeep = { name ->
+                        val db = database
+                        if (db != null) scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    db.removeDeviceKeep(name, System.currentTimeMillis() / 1000L)
+                                }
+                                syncMessage = "$name removed; its history still counts (shared at the next sync)."
+                                syncFailed = false
+                            } catch (e: Exception) {
+                                syncMessage = e.explain()
+                                syncFailed = true
+                            }
+                            edits += 1
+                        }
+                    },
+                    onRemoveDelete = { name ->
+                        val db = database
+                        // Deleting needs the server, and not while a sync is running.
+                        if (db != null && !syncBusy) {
+                            syncBusy = true
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        db.removeDeviceDelete(
+                                            name,
+                                            SyncServer(settings.serverUrl, settings.database, settings.user, settings.password),
+                                            System.currentTimeMillis() / 1000L,
+                                        )
+                                    }
+                                    syncMessage = "$name and all its data were deleted."
+                                    syncFailed = false
+                                } catch (e: Exception) {
+                                    syncMessage = e.explain()
+                                    syncFailed = true
+                                }
+                                syncBusy = false
+                                edits += 1
+                            }
+                        }
+                    },
+                    onRestore = { name ->
+                        val db = database
+                        if (db != null) scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    db.restoreDevice(name, System.currentTimeMillis() / 1000L)
+                                }
+                                syncMessage = "$name is back in the list (shared at the next sync)."
+                                syncFailed = false
+                            } catch (e: Exception) {
+                                syncMessage = e.explain()
+                                syncFailed = true
+                            }
+                            edits += 1
+                        }
+                    },
+                    onViewOnly = { name ->
+                        device = name
+                        showSettings = false
+                    },
                     debug = debuggable,
                     onWipe = {
                         val old = database
@@ -615,8 +731,10 @@ private class Loaded(
     val day: DaySummary,
     /** The numbers for any other tab, or `null` on the Today tab. */
     val range: PeriodSummary?,
-    /** Every device that has data. */
+    /** The devices that are switched on (for the filter chips). */
     val devices: List<String>,
+    /** Every device with where it stands, for the Devices panel in Settings. */
+    val entries: List<DeviceEntry>,
     /** How syncing has gone so far. */
     val syncStatus: SyncStatus,
 )
