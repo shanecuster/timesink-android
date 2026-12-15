@@ -91,6 +91,26 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putBoolean("sync_on_open_v2", value).apply()
 
     /**
+     * This phone's own show/hide choices for devices (see `DeviceChoices.kt`), by
+     * device name: `true` = show it here, `false` = hide it here. A device with no
+     * entry follows the shared default (shown, unless it is marked as a test
+     * device). Kept only on this phone; never synced.
+     */
+    var deviceChoices: Map<String, Boolean>
+        get() = decodeChoices(prefs.getStringSet("device_choices", emptySet()) ?: emptySet())
+        set(value) = prefs.edit().putStringSet("device_choices", encodeChoices(value)).apply()
+
+    /**
+     * Saves one device's choice, or forgets it (`null`) so the device follows the
+     * shared default again.
+     */
+    fun setDeviceChoice(name: String, show: Boolean?) {
+        val updated = deviceChoices.toMutableMap()
+        if (show == null) updated.remove(name) else updated[name] = show
+        deviceChoices = updated
+    }
+
+    /**
      * How far Android's usage log has been read, in milliseconds since 1970
      * (0 = not yet). The next import starts from here, so nothing is counted twice.
      */
