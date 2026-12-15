@@ -196,6 +196,9 @@ dependencies {
     // JNA must be the Android flavour (`@aar`), which bundles the native pieces
     // for each CPU type. A plain jar would not work on a phone.
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
+    // Unit tests that run on the computer (`./gradlew testDebugUnitTest`), not on a phone.
+    testImplementation(libs.junit)
 }
 
 // Runs scripts/build-rust.sh: compiles the Rust library for Android and writes
