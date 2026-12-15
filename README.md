@@ -14,7 +14,7 @@ website time is also shown by category; there
 is no built-in site list, so sites start uncategorised until you or another
 device names them). Sync with your own CouchDB, and recording the phone's own app use (from
 Android's Usage access), are there but off until you turn on the master switch
-in settings. Sync also shares app and site names and categories between devices (newest change wins). The battery rules are built in: tracking and sync pause below a
+in settings. Once sync is set up it runs when the app opens (a setting, on by default) and when you pull down on the screen ("pull to sync", as in the zerohour app). Sync also shares app and site names and categories between devices (newest change wins). The battery rules are built in: tracking and sync pause below a
 battery level you choose (and optionally in Battery Saver) with one notification,
 nothing runs constantly, background updates are opt-in, and a Quick Settings
 tile turns everything on or off. Debug builds fill an empty

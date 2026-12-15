@@ -34,10 +34,14 @@ import com.shanetalkstech.timesink.Background
 import com.shanetalkstech.timesink.BatteryGuard
 import com.shanetalkstech.timesink.BatteryOptions
 import com.shanetalkstech.timesink.DeviceZone
+import com.shanetalkstech.timesink.PullSyncAction
 import com.shanetalkstech.timesink.UsageImporter
+import com.shanetalkstech.timesink.pullSyncAction
+import com.shanetalkstech.timesink.pullSyncNote
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.timesink_ffi.CustomSpan
@@ -52,6 +56,9 @@ import uniffi.timesink_ffi.listThemes
 
 /** The shortest wait between two automatic "sync when I open the app" runs, in seconds. */
 private const val AUTO_SYNC_GAP_SECS = 300L
+
+/** How long the line that says how a pull ended stays on screen, in milliseconds. */
+private const val PULL_NOTE_MS = 4_000L
 
 /** Days of made-up data a debug build creates when its database is empty. */
 private const val DEMO_DAYS = 60L
@@ -134,6 +141,11 @@ fun AppRoot(refreshKey: Int) {
     var syncMessage by remember { mutableStateOf<String?>(null) }
     var syncFailed by remember { mutableStateOf(false) }
     var syncBusy by remember { mutableStateOf(false) }
+    // Pull down to sync: whether a sync that a pull started (or found already
+    // running) is in progress, which keeps the "syncing…" line showing, and the
+    // one line to say how a pull ended (cleared again after a few seconds).
+    var pullSyncing by remember { mutableStateOf(false) }
+    var pullNote by remember { mutableStateOf<String?>(null) }
     // Phone usage: whether Android's Usage access is allowed (checked again each
     // time the app is opened, because the user grants it in another screen), and
     // the message about the last recording.
@@ -256,8 +268,38 @@ fun AppRoot(refreshKey: Int) {
                 syncMessage = e.explain()
             }
             syncBusy = false
+            // A sync that a pull started or joined says how it went in one line.
+            if (pullSyncing) {
+                pullSyncing = false
+                pullNote = if (syncFailed) "Sync failed: ${syncMessage ?: "unknown error"}" else "Synced."
+            }
             // Reload so new data from other devices shows up.
             edits += 1
+        }
+    }
+
+    // What letting go of a pull does: start a sync, join the one already running,
+    // or explain why nothing can sync (the rules are in PullSync.kt).
+    fun onPullRelease() {
+        // Nothing to sync until the database has opened.
+        if (database == null) return
+        val action = pullSyncAction(settings.enabled, settings.syncConfigured, syncBusy)
+        pullNote = pullSyncNote(action)
+        when (action) {
+            PullSyncAction.START -> {
+                pullSyncing = true
+                runSync()
+            }
+            PullSyncAction.SHOW_RUNNING -> pullSyncing = true
+            PullSyncAction.OFF, PullSyncAction.NOT_SET_UP -> Unit
+        }
+    }
+
+    // A note about a pull disappears by itself after a few seconds.
+    LaunchedEffect(pullNote) {
+        if (pullNote != null) {
+            delay(PULL_NOTE_MS)
+            pullNote = null
         }
     }
 
@@ -511,6 +553,12 @@ fun AppRoot(refreshKey: Int) {
                 Spacer(Modifier.height(8.dp))
             }
 
+            // How the last pull to sync ended, when it did not simply work silently.
+            pullNote?.let {
+                MonoText(text = it, color = colors.muted, size = 12.sp)
+                Spacer(Modifier.height(4.dp))
+            }
+
             val day = shownDay
             if (today != null && day != null) {
                 if (period == Period.TODAY) {
@@ -521,7 +569,7 @@ fun AppRoot(refreshKey: Int) {
                         onBack = { if (day.canBack) offset -= 1 },
                         onForward = { if (day.canForward) offset += 1 },
                     )
-                    TodayScreen(day)
+                    PullToSync(syncing = pullSyncing, onRelease = { onPullRelease() }) { TodayScreen(day) }
                 } else {
                     val range = shownRange
                     // Draw only numbers that were loaded for the tab on screen.
@@ -547,7 +595,9 @@ fun AppRoot(refreshKey: Int) {
                                 },
                             )
                         }
-                        RangeScreen(range, today = today.day)
+                        PullToSync(syncing = pullSyncing, onRelease = { onPullRelease() }) {
+                            RangeScreen(range, today = today.day)
+                        }
                     }
                 }
             }

@@ -44,6 +44,11 @@ only to that address and never to the developer or any other party. Whether the
 connection is encrypted depends on the address you give: use `https://` if the data
 crosses a network you do not trust.
 
+Once sync is set up and switched on, it runs when you open the app (you can turn that off
+in settings), when you pull down on the main screen, when you tap sync now, and, only if
+you turn on background updates, every few hours in the background. Nothing syncs before
+you have entered a server and switched sync on.
+
 Website time is not recorded by the phone. It appears only if your own desktop
 computer (running the timesink terminal app with its browser extension) has sent it
 to your server.
