@@ -75,10 +75,20 @@ class AppSettings(context: Context) {
             if (clean.isNotEmpty()) prefs.edit().putString("device_name", clean).apply()
         }
 
-    /** Sync once each time the app is opened (the cheapest automatic mode). Off by default. */
+    /**
+     * Sync once each time the app is opened (the cheapest automatic mode). On by
+     * default; it still does nothing until the master switch is on and the server
+     * details are filled in, so a phone that is not set up for sync is unaffected.
+     *
+     * The saved value lives under `sync_on_open_v2`. The first version of this
+     * setting defaulted to off, and the settings screen saved that "off" for
+     * everyone who ever pressed Save, so reading the old key would keep phones
+     * that never chose it from syncing. A new key starts every phone on the new
+     * default; turning it off again is remembered as before.
+     */
     var syncOnOpen: Boolean
-        get() = prefs.getBoolean("sync_on_open", false)
-        set(value) = prefs.edit().putBoolean("sync_on_open", value).apply()
+        get() = prefs.getBoolean("sync_on_open_v2", true)
+        set(value) = prefs.edit().putBoolean("sync_on_open_v2", value).apply()
 
     /**
      * How far Android's usage log has been read, in milliseconds since 1970
