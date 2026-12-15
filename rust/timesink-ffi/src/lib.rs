@@ -45,12 +45,14 @@ uniffi::setup_scaffolding!();
 
 mod screenshot;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use timesink_core::appmap::{self, AppMap};
 use timesink_core::data::{Snapshot, View};
 use timesink_core::db::{Db, MERGE_GAP_SECS};
+use timesink_core::devices::{DeviceStatus, Removal};
 use timesink_core::domains::DomainConfig;
 use timesink_core::model::WindowSnapshot;
 use timesink_core::period::{self, Range};
@@ -452,6 +454,52 @@ pub struct SyncOutcome {
     pub lists_uploaded: bool,
     /// How many other computers' name lists were received.
     pub lists_downloaded: u32,
+    /// Set when another device removed THIS phone from the device list. Nothing is
+    /// sent while it is set, so the screen should say so.
+    pub removed_here: Option<RemovalKind>,
+}
+
+/// What happens to a removed device's recorded time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RemovalKind {
+    /// The device leaves the list but its history still counts in the totals.
+    Keep,
+    /// The device and all its data are deleted, here and on the server.
+    Delete,
+}
+
+/// Where a device stands in the device list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DeviceState {
+    /// In the list and counted in the numbers.
+    Shown,
+    /// In the list but switched off (a test device, or one you turned off).
+    Hidden,
+    /// Removed with "keep its history": not in the list, still counted in the totals.
+    Removed,
+}
+
+/// One line of the Devices section in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceEntry {
+    /// The device's name.
+    pub name: String,
+    /// Where it stands.
+    pub state: DeviceState,
+    /// Whether it is marked as a test device (shared by every device).
+    pub test: bool,
+    /// True for this phone.
+    pub this_phone: bool,
+}
+
+/// This phone's own show (`show` true) or hide choice for one device. A choice beats
+/// the shared "test device" default. It is kept on the phone and never synced.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceChoice {
+    /// The device's name.
+    pub name: String,
+    /// True = show it, false = hide it.
+    pub show: bool,
 }
 
 /// How syncing has been going, for the sync screen.
@@ -565,10 +613,79 @@ pub struct Database {
     path: PathBuf,
     /// This phone's name in the data (the device name typed in the app).
     device_id: String,
+    /// This phone's own show/hide choices for devices (see [`DeviceChoice`]), kept
+    /// here so a sync can apply them again after the shared notes change.
+    choices: Mutex<BTreeMap<String, bool>>,
+}
+
+/// Check the server fields typed on the sync screen and turn them into the sync settings.
+fn server_config(server: SyncServer) -> Result<SyncConfig, FfiError> {
+    let url = server.url.trim().trim_end_matches('/').to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(FfiError::Failed {
+            detail: "the server address must start with http:// or https://".to_string(),
+        });
+    }
+    let config = SyncConfig {
+        url,
+        database: server.database.trim().to_string(),
+        user: server.user.trim().to_string(),
+        password: server.password,
+    };
+    if config.database.is_empty() || config.user.is_empty() || config.password.is_empty() {
+        return Err(FfiError::Failed {
+            detail: "fill in the database, user and password first".to_string(),
+        });
+    }
+    Ok(config)
+}
+
+/// The words for a removal in a sync outcome.
+fn removal_kind(removal: Removal) -> RemovalKind {
+    match removal {
+        Removal::Keep => RemovalKind::Keep,
+        Removal::Delete => RemovalKind::Delete,
+    }
 }
 
 /// Helpers used only inside this crate (not exported to Kotlin).
 impl Database {
+    /// Work out which devices are switched off (the shared test flags and removals plus
+    /// this phone's own choices), tell the database to leave them out of every "all
+    /// devices" number, and describe each device for the Settings list. A device that
+    /// was deleted has no entry.
+    fn apply_choices(&self) -> Result<Vec<DeviceEntry>, FfiError> {
+        let choices = self
+            .choices
+            .lock()
+            .map_err(|_| FfiError::Failed {
+                detail: "the device choices lock was poisoned by an earlier panic".to_string(),
+            })?
+            .clone();
+        let rows = self.lock()?.apply_device_choices(&choices)?;
+        let mut entries: Vec<DeviceEntry> = rows
+            .into_iter()
+            .filter_map(|r| {
+                let state = match r.status {
+                    DeviceStatus::Shown => DeviceState::Shown,
+                    DeviceStatus::Hidden => DeviceState::Hidden,
+                    DeviceStatus::Retired => DeviceState::Removed,
+                    // Deleted for good: nothing left to show.
+                    DeviceStatus::Gone => return None,
+                };
+                Some(DeviceEntry {
+                    name: r.name,
+                    state,
+                    test: r.test,
+                    this_phone: r.this_computer,
+                })
+            })
+            .collect();
+        // Devices in the list first, removed ones after (names stay in order within each).
+        entries.sort_by_key(|e| e.state == DeviceState::Removed);
+        Ok(entries)
+    }
+
     /// Wraps an open core database together with the built-in app list.
     fn from_db(db: Db, conf_path: PathBuf, path: PathBuf, device_id: String) -> Database {
         // Built before the database goes behind its lock: the lists include the
@@ -582,6 +699,7 @@ impl Database {
             sites: RwLock::new(sites),
             path,
             device_id,
+            choices: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -689,23 +807,7 @@ impl Database {
     /// loading while it runs. The outcome is remembered (see `sync_status`).
     /// Kotlin must call this off the main thread.
     pub fn sync_now(&self, server: SyncServer) -> Result<SyncOutcome, FfiError> {
-        let url = server.url.trim().trim_end_matches('/').to_string();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(FfiError::Failed {
-                detail: "the server address must start with http:// or https://".to_string(),
-            });
-        }
-        let config = SyncConfig {
-            url,
-            database: server.database.trim().to_string(),
-            user: server.user.trim().to_string(),
-            password: server.password,
-        };
-        if config.database.is_empty() || config.user.is_empty() || config.password.is_empty() {
-            return Err(FfiError::Failed {
-                detail: "fill in the database, user and password first".to_string(),
-            });
-        }
+        let config = server_config(server)?;
         let db = Db::open(&self.path, &self.device_id)?;
         let mut remote = HttpRemote::new(config);
         // Share the phone's own names and categories too, for apps and for sites.
@@ -732,6 +834,8 @@ impl Database {
         let report = outcome?;
         // Lists other computers shared may have just arrived: use them from now on.
         self.rebuild_lists()?;
+        // Other devices' notes (test flags, removals) may have just arrived too.
+        self.apply_choices()?;
         Ok(SyncOutcome {
             uploaded: report.uploaded as u32,
             removed: report.removed as u32,
@@ -739,6 +843,7 @@ impl Database {
             warnings: report.warnings,
             lists_uploaded: report.lists_uploaded,
             lists_downloaded: report.lists_downloaded as u32,
+            removed_here: report.removed_here.map(removal_kind),
         })
     }
 
@@ -812,8 +917,78 @@ impl Database {
 
     /// The devices that have data in the database (this phone, and any synced
     /// from elsewhere), for the device filter.
+    ///
+    /// Only devices that are switched on are returned, so the filter chips follow the
+    /// choices made in Settings. Devices that are switched off or removed are left out.
     pub fn devices(&self) -> Result<Vec<String>, FfiError> {
-        Ok(self.lock()?.devices()?)
+        Ok(self
+            .apply_choices()?
+            .into_iter()
+            .filter(|e| e.state == DeviceState::Shown)
+            .map(|e| e.name)
+            .collect())
+    }
+
+    /// Every device for the Devices section of Settings: first those in the list (shown or
+    /// switched off), then removed ones. Also applies the choices last given to
+    /// `set_device_choices`.
+    pub fn device_entries(&self) -> Result<Vec<DeviceEntry>, FfiError> {
+        self.apply_choices()
+    }
+
+    /// Gives the database this phone's own show/hide choices (kept in the app's settings,
+    /// never synced) and applies them: switched-off devices drop out of the totals, the
+    /// "all devices" view and exports. Call it when the app opens and after any change.
+    pub fn set_device_choices(
+        &self,
+        choices: Vec<DeviceChoice>,
+    ) -> Result<Vec<DeviceEntry>, FfiError> {
+        {
+            let mut stored = self.choices.lock().map_err(|_| FfiError::Failed {
+                detail: "the device choices lock was poisoned by an earlier panic".to_string(),
+            })?;
+            *stored = choices.into_iter().map(|c| (c.name, c.show)).collect();
+        }
+        self.apply_choices()
+    }
+
+    /// Marks a device as a test device, or clears the mark. The note is shared with the
+    /// other devices at the next sync, and any device can mark any device.
+    pub fn mark_test_device(&self, name: String, test: bool, now: i64) -> Result<(), FfiError> {
+        Ok(self.lock()?.mark_test_device(&name, test, now)?)
+    }
+
+    /// Removes a device from the list but keeps its history in the totals. It needs no
+    /// server; the note is shared at the next sync. This phone cannot remove itself.
+    pub fn remove_device_keep(&self, name: String, now: i64) -> Result<(), FfiError> {
+        Ok(self.lock()?.remove_device(&name, Removal::Keep, now)?)
+    }
+
+    /// Removes a device AND deletes everything recorded on it, here and on the server.
+    /// This cannot be undone. It needs the server: if it cannot be reached, or the
+    /// fields are not filled in, nothing at all is changed. Kotlin must call this off
+    /// the main thread, and should ask twice first.
+    pub fn remove_device_delete(
+        &self,
+        name: String,
+        server: SyncServer,
+        now: i64,
+    ) -> Result<(), FfiError> {
+        let config = server_config(server)?;
+        // A connection of its own, like a sync, so the dashboard keeps loading meanwhile.
+        let db = Db::open(&self.path, &self.device_id)?;
+        let mut remote = HttpRemote::new(config);
+        sync::remove_device(&db, &mut remote, &name, Removal::Delete, now).map_err(|e| {
+            FfiError::Failed {
+                detail: format!("{e:#} (nothing was changed)"),
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Brings back a device that was removed with "keep its history".
+    pub fn restore_device(&self, name: String, now: i64) -> Result<(), FfiError> {
+        Ok(self.lock()?.restore_device(&name, now)?)
     }
 
     /// The category names apps and sites use, in colour order (app categories first).
@@ -1942,5 +2117,121 @@ mod tests {
         assert!(db.site_color_index("Research").is_some());
         // Built-in apps nobody overrode are still there.
         assert_eq!(map.lookup("com.android.chrome").category, "Browser");
+    }
+    /// Adds one minute of focus time recorded by another device, as a sync would.
+    fn add_other_device(db: &Database, name: &str) {
+        use timesink_core::syncdoc::DayRows;
+        let rows = DayRows {
+            intervals: vec![(NOW - 600, NOW - 540, "zen".into(), "1".into())],
+            ..DayRows::default()
+        };
+        db.lock().unwrap().replace_day(name, 0, &rows).unwrap();
+    }
+
+    /// A test device is switched off by default, this phone's own choice beats that, and
+    /// the filter chips follow.
+    #[test]
+    fn test_devices_are_off_until_the_phone_says_otherwise() {
+        let db = memory_database();
+        add_other_device(&db, "pixel");
+        let state = |db: &Database, name: &str| {
+            db.device_entries()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.name == name)
+                .unwrap()
+        };
+        // A new device just appears, switched on.
+        assert_eq!(state(&db, "pixel").state, DeviceState::Shown);
+        assert_eq!(db.devices().unwrap(), vec!["phone", "pixel"]);
+        // Marked as a test device, it is switched off and leaves the chips.
+        db.mark_test_device("pixel".into(), true, 100).unwrap();
+        let pixel = state(&db, "pixel");
+        assert_eq!(pixel.state, DeviceState::Hidden);
+        assert!(pixel.test);
+        assert_eq!(db.devices().unwrap(), vec!["phone"]);
+        // This phone's own choice wins over the default.
+        let entries = db
+            .set_device_choices(vec![DeviceChoice {
+                name: "pixel".into(),
+                show: true,
+            }])
+            .unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "pixel" && e.state == DeviceState::Shown)
+        );
+        assert_eq!(db.devices().unwrap(), vec!["phone", "pixel"]);
+        assert!(state(&db, "phone").this_phone);
+    }
+
+    /// Switched-off devices drop out of the all-devices numbers, but looking at one device
+    /// alone still shows it.
+    #[test]
+    fn switched_off_devices_leave_the_totals() {
+        let db = memory_database();
+        add_other_device(&db, "pixel");
+        let total = |db: &Database, device: Option<&str>| {
+            db.period_summary(
+                Period::Week,
+                0,
+                None,
+                device.map(String::from),
+                NOW,
+                Arc::new(Utc),
+            )
+            .unwrap()
+            .total_secs
+        };
+        let with_both = total(&db, None);
+        assert!(with_both > 0);
+        db.set_device_choices(vec![DeviceChoice {
+            name: "pixel".into(),
+            show: false,
+        }])
+        .unwrap();
+        assert_eq!(total(&db, None), 0);
+        assert_eq!(total(&db, Some("pixel")), with_both);
+    }
+
+    /// Removing with "keep" takes the device out of the list and the chips, its history
+    /// still counts, and it can be brought back. This phone cannot remove itself.
+    #[test]
+    fn removing_with_keep_keeps_the_history_and_can_be_undone() {
+        let db = memory_database();
+        add_other_device(&db, "old-phone");
+        let total = |db: &Database| {
+            db.period_summary(Period::Week, 0, None, None, NOW, Arc::new(Utc))
+                .unwrap()
+                .total_secs
+        };
+        let before = total(&db);
+        db.remove_device_keep("old-phone".into(), 100).unwrap();
+        let entries = db.device_entries().unwrap();
+        let old = entries.iter().find(|e| e.name == "old-phone").unwrap();
+        assert_eq!(old.state, DeviceState::Removed);
+        // Removed devices are listed last.
+        assert_eq!(entries.last().unwrap().name, "old-phone");
+        assert_eq!(db.devices().unwrap(), vec!["phone"]);
+        assert_eq!(total(&db), before);
+        db.restore_device("old-phone".into(), 200).unwrap();
+        assert_eq!(db.devices().unwrap(), vec!["old-phone", "phone"]);
+        assert!(db.remove_device_keep("phone".into(), 300).is_err());
+    }
+
+    /// Deleting needs a filled-in server; without one nothing changes.
+    #[test]
+    fn deleting_a_device_without_a_server_changes_nothing() {
+        let db = memory_database();
+        add_other_device(&db, "pixel");
+        let empty = SyncServer {
+            url: String::new(),
+            database: String::new(),
+            user: String::new(),
+            password: String::new(),
+        };
+        assert!(db.remove_device_delete("pixel".into(), empty, 100).is_err());
+        assert_eq!(db.devices().unwrap(), vec!["phone", "pixel"]);
     }
 }
